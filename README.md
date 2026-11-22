@@ -1,12 +1,5 @@
 # ESP32 Gas & Air Quality Monitor
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
-![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-D71F00)
-![Plotly](https://img.shields.io/badge/Plotly-Offline%20JS-3F4F75?logo=plotly&logoColor=white)
-![Matplotlib](https://img.shields.io/badge/Matplotlib-PDF%20%2F%20PNG-11557C)
-![ESP32](https://img.shields.io/badge/ESP32-Arduino-E7352C?logo=espressif&logoColor=white)
-
 A real-time IoT air quality and gas safety monitoring platform built around an **ESP32** telemetry node and a layered OOP **Python (Flask + SQLAlchemy)** backend. It collects calibrated **MQ-2 (LPG)**, **MQ-9 (CO)**, and **MQ-135 (CO₂)** readings (plus optional **GP2Y1010AU0F PM2.5**) every **1 second**, persists measurements in SQLite WAL (or PostgreSQL), runs statistical & anomaly analytics, sends non-blocking **Telegram** danger alerts, and renders a dark Vietnamese web dashboard with 1-click **PDF / PNG / CSV** reports.
 
 ---
