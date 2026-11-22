@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Giám Sát Chất Lượng Không Khí & Khí Gas (IoT Python)</title>
+  <link rel="stylesheet" href="{{ url_for('web.static', filename='css/style.css') }}">
+  <script src="{{ url_for('web.vendor_plotly_js') }}"></script>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1>GIÁM SÁT CHẤT LƯỢNG KHÔNG KHÍ &amp; KHÍ GAS</h1>
+        <div class="status-row">
+          <span id="conn-status" class="pill pill-offline">● Đang kết nối máy chủ...</span>
+          <span id="verdict-badge" class="pill pill-muted">CHƯA CÓ DỮ LIỆU</span>
+          <span id="last-seen-label" class="muted-text"></span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <select id="device-select" class="select-input" title="Chọn thiết bị ESP32">
+          <option value="">Thiết bị hoạt động gần nhất</option>
+        </select>
+        <button class="btn btn-secondary" onclick="exportReport('pdf')">⬇ PDF</button>
+        <button class="btn btn-secondary" onclick="exportReport('png')">⬇ PNG</button>
+        <button class="btn btn-secondary" onclick="exportReport('csv')">⬇ CSV</button>
+        <button id="btn-sound" class="btn btn-secondary" onclick="toggleSound()">🔇 Âm báo: Tắt</button>
+      </div>
+    </header>
+
+    <nav class="tab-nav">
+      <button class="tab-btn active" data-tab="live" onclick="switchTab('live')">Giám sát trực tiếp</button>
+      <button class="tab-btn" data-tab="analytics" onclick="switchTab('analytics')">Phân tích &amp; Lịch sử</button>
+      <button class="tab-btn" data-tab="incidents" onclick="switchTab('incidents')">Lịch sử cảnh báo</button>
+      <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">Cài đặt &amp; Cảnh báo</button>
+    </nav>
+
+    <!-- TAB 1: LIVE MONITORING -->
+    <section id="tab-live" class="tab-panel active">
+      <div id="active-alerts-banner" class="alert-banner hidden"></div>
+      <div id="kpi-grid" class="kpi-grid"></div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Đồ thị trực tiếp (Cập nhật mỗi 1 giây)</h2>
+            <p class="card-sub">Tương tác kéo/zoom và ẩn/hiện đường vẽ được giữ nguyên khi tự làm mới</p>
+          </div>
+        </div>
+        <div id="live-chart" class="plotly-box"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ANALYTICS & HISTORY -->
+    <section id="tab-analytics" class="tab-panel">
+      <div class="card toolbar-card">
+        <div class="range-buttons">
+          <button class="range-btn" data-range="1h" onclick="setRange('1h')">1 giờ</button>
+          <button class="range-btn" data-range="6h" onclick="setRange('6h')">6 giờ</button>
+          <button class="range-btn active" data-range="24h" onclick="setRange('24h')">24 giờ</button>
+          <button class="range-btn" data-range="7d" onclick="setRange('7d')">7 ngày</button>
+          <button class="range-btn" data-range="custom" onclick="setRange('custom')">Tùy chỉnh</button>
+        </div>
+        <div id="custom-range-inputs" class="custom-range hidden">
+          <input type="datetime-local" id="custom-start" class="text-input">
+          <span>→</span>
+          <input type="datetime-local" id="custom-end" class="text-input">
+          <button class="btn btn-primary" onclick="loadAnalytics()">Áp dụng</button>
+        </div>
+        <div class="export-group">
+          <button class="btn btn-secondary" onclick="loadAnalytics()">↻ Làm mới</button>
+          <button class="btn btn-primary" onclick="exportReport('pdf')">Xuất báo cáo PDF</button>
+          <button class="btn btn-secondary" onclick="exportReport('png')">Xuất PNG</button>
+          <button class="btn btn-secondary" onclick="exportReport('csv')">Xuất CSV</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Thống kê tổng hợp</h2>
+          <span id="analytics-range-label" class="muted-text"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Cảm biến</th>
+                <th>Đơn vị</th>
+                <th>Min</th>
+                <th>Trung bình</th>
+                <th>P95</th>
+                <th>Max</th>
+                <th>Số mẫu</th>
+                <th>Vượt ngưỡng</th>
+                <th>Bất thường (|Z|≥3)</th>
+              </tr>
+            </thead>
+            <tbody id="stats-tbody">
+              <tr><td colspan="9" class="empty-cell">Đang tải dữ liệu phân tích...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Biểu đồ lịch sử &amp; Điểm bất thường (Z-Score)</h2>
+        </div>
+        <div id="hist-chart" class="plotly-box"></div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 id="bucket-chart-title">Trung bình theo khung thời gian</h2>
+          </div>
+          <div id="bucket-chart" class="plotly-box-sm"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2>Ma trận tương quan Pearson (r)</h2>
+          </div>
+          <div id="corr-chart" class="plotly-box-sm"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: INCIDENT HISTORY -->
+    <section id="tab-incidents" class="tab-panel">
+      <div class="card toolbar-card">
+        <div class="filter-group">
+          <label for="inc-status-filter">Trạng thái:</label>
+          <select id="inc-status-filter" class="select-input" onchange="loadIncidents()">
+            <option value="all">Tất cả sự cố</option>
+            <option value="open">Đang mở (OPEN)</option>
+            <option value="resolved">Đã kết thúc (RESOLVED)</option>
+          </select>
+
+          <label for="inc-sensor-filter">Cảm biến:</label>
+          <select id="inc-sensor-filter" class="select-input" onchange="loadIncidents()">
+            <option value="">Tất cả cảm biến</option>
+            <option value="mq2">MQ-2 (LPG)</option>
+            <option value="mq9">MQ-9 (CO)</option>
+            <option value="mq135">MQ-135 (CO₂)</option>
+            <option value="pm25">GP2Y1010 (PM2.5)</option>
+          </select>
+        </div>
+        <button class="btn btn-secondary" onclick="loadIncidents()">↻ Tải lại</button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Nhật ký sự cố cảnh báo</h2>
+          <span id="incident-count-label" class="muted-text"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Bắt đầu (UTC+7)</th>
+                <th>Kết thúc</th>
+                <th>Thời lượng</th>
+                <th>Thiết bị</th>
+                <th>Cảm biến</th>
+                <th>Mức độ</th>
+                <th>Trạng thái</th>
+                <th>Đỉnh đo</th>
+                <th>Kênh thông báo</th>
+                <th>Nội dung</th>
+              </tr>
+            </thead>
+            <tbody id="incidents-tbody">
+              <tr><td colspan="10" class="empty-cell">Đang tải danh sách sự cố...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SETTINGS & EXTERNAL ALERTS -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Cấu hình ngưỡng cảnh báo theo cảm biến</h2>
+            <p class="card-sub">Áp dụng ngay cho vòng đánh giá kế tiếp (bao gồm PM2.5 GP2Y1010AU0F sẵn sàng bật)</p>
+          </div>
+          <button class="btn btn-secondary" onclick="loadThresholds()">↻ Tải lại</button>
+        </div>
+        <div id="thresholds-container" class="thresholds-grid"></div>
+        <div id="threshold-feedback" class="feedback-msg"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Kênh thông báo khẩn cấp (Telegram Bot)</h2>
+            <p class="card-sub">Cấu hình TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID trong tệp .env để nhận cảnh báo khi vượt ngưỡng nguy hiểm</p>
+          </div>
+          <button id="btn-test-alert" class="btn btn-primary" onclick="sendTestAlert()">🔔 Gửi cảnh báo thử nghiệm</button>
+        </div>
+        <div id="notifier-status-grid" class="notifier-grid"></div>
+        <div id="test-alert-feedback" class="feedback-msg"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="{{ url_for('web.static', filename='js/dashboard.js') }}"></script>
+</body>
+</html>

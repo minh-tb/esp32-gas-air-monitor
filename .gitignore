@@ -1,0 +1,14 @@
+.env
+data/
+test/
+*.db
+*.db-wal
+*.db-shm
+firmware/esp32_gas_monitor/secrets.h
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+.coverage
+htmlcov/
+tempCodeRunnerFile.py
