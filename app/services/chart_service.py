@@ -19,12 +19,21 @@ def _sensor_sort_key(code: str) -> tuple[int, str]:
 
 def _base_dark_layout(uirevision: str, height: int = 410) -> dict:
     return {
-        "paper_bgcolor": "#1e1e1e",
-        "plot_bgcolor": "#151515",
-        "font": {"color": "#e0e0e0", "family": "Segoe UI, Arial, sans-serif", "size": 12},
-        "margin": {"l": 60, "r": 65, "t": 44, "b": 46},
+        "paper_bgcolor": "#131c2b",
+        "plot_bgcolor": "#0f1724",
+        "font": {
+            "color": "#cbd5e1",
+            "family": "IBM Plex Sans, Segoe UI, system-ui, -apple-system, sans-serif",
+            "size": 12,
+        },
+        "margin": {"l": 58, "r": 62, "t": 40, "b": 44},
         "height": height,
         "hovermode": "x unified",
+        "hoverlabel": {
+            "bgcolor": "#172234",
+            "bordercolor": "#2b3b54",
+            "font": {"color": "#f1f5f9", "size": 12},
+        },
         "uirevision": uirevision,
         "legend": {
             "orientation": "h",
@@ -32,11 +41,11 @@ def _base_dark_layout(uirevision: str, height: int = 410) -> dict:
             "y": 1.02,
             "xanchor": "left",
             "x": 0.0,
-            "bgcolor": "rgba(30,30,30,0.6)",
+            "bgcolor": "rgba(19, 28, 43, 0.8)",
         },
         "xaxis": {
-            "gridcolor": "#262626",
-            "linecolor": "#383838",
+            "gridcolor": "rgba(148, 163, 184, 0.12)",
+            "linecolor": "#233148",
             "zeroline": False,
         },
     }

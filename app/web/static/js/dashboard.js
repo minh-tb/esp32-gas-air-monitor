@@ -6,6 +6,13 @@ const PLOT_CONFIG = {
   modeBarButtonsToRemove: ["lasso2d", "select2d"],
 };
 
+const TAB_TITLES = {
+  live: "Giám sát trực tiếp",
+  analytics: "Phân tích & Lịch sử",
+  incidents: "Lịch sử cảnh báo",
+  settings: "Cài đặt & Cảnh báo",
+};
+
 const state = {
   activeTab: "live",
   selectedDevice: "",
@@ -14,6 +21,8 @@ const state = {
   isPollingLive: false,
   lastBeepAt: 0,
   audioCtx: null,
+  lastFigures: {},
+  lastDeviceListKey: "",
 };
 
 function escapeHtml(text) {
@@ -22,13 +31,116 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
+function showToast(category, title, description) {
+  const toaster = document.getElementById("toaster");
+  if (toaster && typeof toaster.toast === "function") {
+    toaster.toast({ category, title, description });
+  }
+}
+
+function isDarkMode() {
+  return document.documentElement.classList.contains("dark");
+}
+
+function applyChartTheme(rawLayout) {
+  const dark = isDarkMode();
+  const palette = dark
+    ? {
+        paper: "#131c2b",
+        plot: "#0f1724",
+        text: "#cbd5e1",
+        grid: "rgba(148, 163, 184, 0.12)",
+        line: "#233148",
+        legendBg: "rgba(19, 28, 43, 0.8)",
+        hoverBg: "#172234",
+        hoverBorder: "#2b3b54",
+        hoverText: "#f1f5f9",
+      }
+    : {
+        paper: "#ffffff",
+        plot: "#f8fafc",
+        text: "#334155",
+        grid: "#e2e8f0",
+        line: "#cbd5e1",
+        legendBg: "rgba(255, 255, 255, 0.9)",
+        hoverBg: "#ffffff",
+        hoverBorder: "#cfd9e6",
+        hoverText: "#0f172a",
+      };
+
+  const layout = Object.assign({}, rawLayout || {});
+  layout.paper_bgcolor = palette.paper;
+  layout.plot_bgcolor = palette.plot;
+  layout.font = Object.assign({}, layout.font || {}, { color: palette.text });
+  layout.hoverlabel = {
+    bgcolor: palette.hoverBg,
+    bordercolor: palette.hoverBorder,
+    font: { color: palette.hoverText, size: 12 },
+  };
+  if (layout.legend) {
+    layout.legend = Object.assign({}, layout.legend, { bgcolor: palette.legendBg });
+  }
+  if (layout.xaxis) {
+    layout.xaxis = Object.assign({}, layout.xaxis, {
+      gridcolor: palette.grid,
+      linecolor: palette.line,
+    });
+  }
+  if (layout.yaxis) {
+    layout.yaxis = Object.assign({}, layout.yaxis, {
+      gridcolor: palette.grid,
+      linecolor: palette.line,
+    });
+  }
+  if (layout.yaxis2) {
+    layout.yaxis2 = Object.assign({}, layout.yaxis2, {
+      linecolor: palette.line,
+    });
+  }
+  return layout;
+}
+
+function renderPlotly(elementId, fig) {
+  if (!fig || !window.Plotly) return;
+  state.lastFigures[elementId] = fig;
+  Plotly.react(elementId, fig.data || [], applyChartTheme(fig.layout || {}), PLOT_CONFIG);
+}
+
+function rerenderActiveCharts() {
+  Object.entries(state.lastFigures).forEach(([elId, fig]) => {
+    const el = document.getElementById(elId);
+    if (el && el.offsetParent !== null) {
+      Plotly.react(elId, fig.data || [], applyChartTheme(fig.layout || {}), PLOT_CONFIG);
+    }
+  });
+}
+
+function toggleTheme() {
+  const nextDark = !isDarkMode();
+  document.documentElement.classList.toggle("dark", nextDark);
+  try {
+    localStorage.setItem("theme", nextDark ? "dark" : "light");
+  } catch (_e) {}
+  rerenderActiveCharts();
+}
+
 function switchTab(tabName) {
   state.activeTab = tabName;
+  const titleEl = document.getElementById("page-title");
+  if (titleEl && TAB_TITLES[tabName]) {
+    titleEl.textContent = TAB_TITLES[tabName];
+  }
+
   document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === tabName);
+    const selected = btn.dataset.tab === tabName;
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+    btn.setAttribute("tabindex", selected ? "0" : "-1");
   });
   document.querySelectorAll(".tab-panel").forEach((panel) => {
-    panel.classList.toggle("active", panel.id === "tab-" + tabName);
+    const active = panel.id === "tab-" + tabName;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
   });
 
   if (tabName === "live") {
@@ -43,10 +155,39 @@ function switchTab(tabName) {
   }
 }
 
+function initTabKeyboardNav() {
+  const tablist = document.querySelector('[role="tablist"]');
+  if (!tablist) return;
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  tablist.addEventListener("keydown", (e) => {
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    let nextIdx = idx;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    else return;
+
+    e.preventDefault();
+    tabs[nextIdx].focus();
+    switchTab(tabs[nextIdx].dataset.tab);
+  });
+}
+
 function toggleSound() {
   state.soundEnabled = !state.soundEnabled;
   const btn = document.getElementById("btn-sound");
-  btn.textContent = state.soundEnabled ? "🔊 Âm báo: Bật" : "🔇 Âm báo: Tắt";
+  const iconUse = document.querySelector("#sound-icon use");
+  const label = document.getElementById("sound-label");
+  btn.setAttribute("aria-pressed", state.soundEnabled ? "true" : "false");
+  btn.dataset.variant = state.soundEnabled ? "secondary" : "outline";
+  if (iconUse) {
+    iconUse.setAttribute("href", state.soundEnabled ? "#icon-volume-on" : "#icon-volume-off");
+  }
+  if (label) {
+    label.textContent = state.soundEnabled ? "Âm báo: Bật" : "Âm báo: Tắt";
+  }
   if (state.soundEnabled && !state.audioCtx && (window.AudioContext || window.webkitAudioContext)) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     state.audioCtx = new Ctx();
@@ -80,28 +221,56 @@ function maybePlayAlarm(verdict) {
   }
 }
 
-function updateDeviceSelector(devices, activeDevice) {
+function getSelectValue(elementId, fallback = "") {
+  const el = document.getElementById(elementId);
+  if (!el) return fallback;
+  if (typeof el.value === "string") return el.value;
+  const hiddenInput = el.querySelector('input[type="hidden"]');
+  return hiddenInput ? hiddenInput.value : fallback;
+}
+
+function updateDeviceSelector(devices) {
   const select = document.getElementById("device-select");
-  const prevVal = state.selectedDevice;
-  const options = ['<option value="">Thiết bị hoạt động gần nhất</option>'];
-  (devices || []).forEach((d) => {
+  const listbox = document.getElementById("device-select-listbox");
+  if (!select || !listbox) return;
+
+  const list = devices || [];
+  const listKey = list.map((d) => `${d.device_uid}:${d.name}`).join("|");
+  if (listKey === state.lastDeviceListKey) return;
+  state.lastDeviceListKey = listKey;
+
+  const prevVal = state.selectedDevice || "";
+  const options = [
+    `<div role="option" data-value="" ${prevVal === "" ? 'aria-selected="true"' : ""}>Thiết bị hoạt động gần nhất</div>`,
+  ];
+  list.forEach((d) => {
     const label = `${d.name} (${d.device_uid})`;
-    options.push(`<option value="${escapeHtml(d.device_uid)}">${escapeHtml(label)}</option>`);
+    const selectedAttr = prevVal === d.device_uid ? 'aria-selected="true"' : "";
+    options.push(
+      `<div role="option" data-value="${escapeHtml(d.device_uid)}" ${selectedAttr}>${escapeHtml(label)}</div>`
+    );
   });
-  select.innerHTML = options.join("");
-  select.value = prevVal || "";
-  if (!prevVal && activeDevice && !select.value) {
-    // Keep default auto-follow selection
-    select.value = "";
+  listbox.innerHTML = options.join("");
+  if (typeof select.refresh === "function") {
+    select.refresh();
   }
 }
 
 document.getElementById("device-select").addEventListener("change", (e) => {
-  state.selectedDevice = e.target.value;
+  state.selectedDevice = e.detail ? e.detail.value : getSelectValue("device-select", "");
   if (state.activeTab === "live") pollLive();
   else if (state.activeTab === "analytics") loadAnalytics();
   else if (state.activeTab === "incidents") loadIncidents();
 });
+
+const incStatusSelect = document.getElementById("inc-status-filter");
+if (incStatusSelect) {
+  incStatusSelect.addEventListener("change", () => loadIncidents());
+}
+const incSensorSelect = document.getElementById("inc-sensor-filter");
+if (incSensorSelect) {
+  incSensorSelect.addEventListener("change", () => loadIncidents());
+}
 
 function renderKpis(data) {
   const grid = document.getElementById("kpi-grid");
@@ -113,31 +282,47 @@ function renderKpis(data) {
   order.forEach((code) => {
     const item = latest[code];
     if (!item) return;
-    // Show wired MQ sensors always; reveal pm25 / extra sensors as soon as readings exist
     if (!coreAlwaysShow.has(code) && item.value === null) return;
 
     const statusClass =
       item.status === "DANGER" ? "danger" : item.status === "WARNING" ? "warning" : "";
     const valText = item.value !== null ? item.value.toFixed(1) : "--";
-    const voltText = item.voltage !== null ? `Điện áp ADC: ${item.voltage.toFixed(2)} V` : "Chưa có điện áp";
+    const voltText =
+      item.voltage !== null ? `Điện áp ADC: ${item.voltage.toFixed(2)} V` : "Chưa có điện áp";
     const axisLabel = item.axis_group === "right" ? "Trục phải" : "Trục trái";
     const threshText =
       item.warning_threshold != null && item.danger_threshold != null
         ? `${axisLabel} • Cảnh báo: ${item.warning_threshold} / Nguy hiểm: ${item.danger_threshold}`
         : axisLabel;
 
+    const dangerMax = item.danger_threshold ? item.danger_threshold * 1.25 : 0;
+    const fillPct =
+      item.value !== null && dangerMax > 0
+        ? Math.max(0, Math.min(100, (item.value / dangerMax) * 100))
+        : 0;
+    const warnMarkPct =
+      item.warning_threshold != null && dangerMax > 0
+        ? Math.max(0, Math.min(100, (item.warning_threshold / dangerMax) * 100))
+        : null;
+
     cards.push(`
-      <div class="kpi-card ${statusClass}" style="border-left-color: ${escapeHtml(item.color)}">
-        <div>
-          <div class="kpi-title">${escapeHtml(item.display_name)}</div>
-          <div class="kpi-sub">${escapeHtml(threshText)}</div>
-          <div class="kpi-volt">${escapeHtml(voltText)}</div>
+      <article class="card kpi-card ${statusClass} gap-3 p-5" style="border-left-color: ${escapeHtml(item.color)}">
+        <div class="flex items-start justify-between gap-3">
+          <div class="text-sm font-semibold text-card-foreground">${escapeHtml(item.display_name)}</div>
+          <div class="flex shrink-0 items-baseline gap-1.5">
+            <span class="tabular-mono text-2xl font-semibold tracking-tight text-foreground">${escapeHtml(valText)}</span>
+            <span class="tabular-mono text-xs text-muted-foreground">${escapeHtml(item.unit)}</span>
+          </div>
         </div>
-        <div class="kpi-right">
-          <span class="kpi-val">${escapeHtml(valText)}</span>
-          <span class="kpi-unit">${escapeHtml(item.unit)}</span>
+        <div class="kpi-meter" aria-hidden="true">
+          <div class="kpi-meter-fill" style="width: ${fillPct.toFixed(1)}%"></div>
+          ${warnMarkPct !== null ? `<span class="kpi-meter-warn-mark" style="left: ${warnMarkPct.toFixed(1)}%"></span>` : ""}
         </div>
-      </div>
+        <div class="space-y-0.5">
+          <div class="text-xs text-muted-foreground">${escapeHtml(threshText)}</div>
+          <div class="tabular-mono text-xs text-muted-foreground/80">${escapeHtml(voltText)}</div>
+        </div>
+      </article>
     `);
   });
 
@@ -146,15 +331,16 @@ function renderKpis(data) {
 
 function renderHeaderStatus(data) {
   const conn = document.getElementById("conn-status");
+  const connText = conn.querySelector(".conn-text");
   if (data.device && data.online) {
-    conn.className = "pill pill-online";
-    conn.textContent = `● ${data.device.device_uid} Online`;
+    conn.className = "badge status-badge-safe max-w-full gap-1.5 px-2.5 py-1 text-xs";
+    connText.textContent = `${data.device.device_uid} Online`;
   } else if (data.device) {
-    conn.className = "pill pill-offline";
-    conn.textContent = `● ${data.device.device_uid} Offline`;
+    conn.className = "badge status-badge-danger max-w-full gap-1.5 px-2.5 py-1 text-xs";
+    connText.textContent = `${data.device.device_uid} Offline`;
   } else {
-    conn.className = "pill pill-offline";
-    conn.textContent = "● Chưa có thiết bị";
+    conn.className = "badge status-badge-danger max-w-full gap-1.5 px-2.5 py-1 text-xs";
+    connText.textContent = "Chưa có thiết bị";
   }
 
   const lastSeen = document.getElementById("last-seen-label");
@@ -166,10 +352,14 @@ function renderHeaderStatus(data) {
   const verdict = data.safety_verdict || "CHƯA CÓ DỮ LIỆU";
   const badge = document.getElementById("verdict-badge");
   badge.textContent = verdict;
-  if (verdict === "AN TOÀN") badge.className = "pill pill-safe";
-  else if (verdict === "CẢNH BÁO") badge.className = "pill pill-warning";
-  else if (verdict === "NGUY HIỂM") badge.className = "pill pill-danger";
-  else badge.className = "pill pill-muted";
+  badge.removeAttribute("data-variant");
+  if (verdict === "AN TOÀN") badge.className = "badge status-badge-safe px-2.5 py-1 text-xs";
+  else if (verdict === "CẢNH BÁO") badge.className = "badge status-badge-warning px-2.5 py-1 text-xs";
+  else if (verdict === "NGUY HIỂM") badge.className = "badge status-badge-danger px-2.5 py-1 text-xs";
+  else {
+    badge.className = "badge px-2.5 py-1 text-xs";
+    badge.dataset.variant = "secondary";
+  }
 
   maybePlayAlarm(verdict);
 
@@ -180,12 +370,18 @@ function renderHeaderStatus(data) {
     banner.innerHTML = "";
   } else {
     const hasDanger = openIncs.some((i) => i.severity === "DANGER" || i.severity === "SPIKE");
-    banner.className = hasDanger ? "alert-banner" : "alert-banner warning";
+    banner.className = `alert ${hasDanger ? "alert-banner-danger" : "alert-banner-warning"}`;
     const lines = openIncs
       .slice(0, 3)
-      .map((i) => `<strong>[${escapeHtml(i.severity)}]</strong> ${escapeHtml(i.message)} (Đỉnh: ${i.peak_value} ${escapeHtml(i.unit)})`)
-      .join("<br>");
-    banner.innerHTML = lines;
+      .map(
+        (i) =>
+          `<p><strong>[${escapeHtml(i.severity)}]</strong> ${escapeHtml(i.message)} (Đỉnh: ${i.peak_value} ${escapeHtml(i.unit)})</p>`
+      )
+      .join("");
+    banner.innerHTML = `
+      <svg class="size-4 shrink-0" aria-hidden="true"><use href="#icon-alert"/></svg>
+      <section class="text-sm">${lines}</section>
+    `;
   }
 }
 
@@ -203,14 +399,14 @@ async function pollLive() {
     renderHeaderStatus(data);
     renderKpis(data);
 
-    const fig = data.live_figure;
-    if (fig && window.Plotly) {
-      Plotly.react("live-chart", fig.data || [], fig.layout || {}, PLOT_CONFIG);
+    if (data.live_figure) {
+      renderPlotly("live-chart", data.live_figure);
     }
   } catch (err) {
     const conn = document.getElementById("conn-status");
-    conn.className = "pill pill-offline";
-    conn.textContent = `● Mất kết nối Flask (${err.message})`;
+    const connText = conn.querySelector(".conn-text");
+    conn.className = "badge status-badge-danger max-w-full gap-1.5 px-2.5 py-1 text-xs";
+    connText.textContent = `Mất kết nối Flask (${err.message})`;
   } finally {
     state.isPollingLive = false;
   }
@@ -237,6 +433,7 @@ function setRange(rangeKey) {
   });
   const customBox = document.getElementById("custom-range-inputs");
   customBox.classList.toggle("hidden", rangeKey !== "custom");
+  customBox.classList.toggle("flex", rangeKey === "custom");
   if (rangeKey !== "custom") {
     loadAnalytics();
   }
@@ -249,7 +446,7 @@ async function loadAnalytics() {
     const res = await fetch(`/api/v1/analytics?${params.toString()}`);
     const data = await res.json();
     if (!res.ok) {
-      tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">${escapeHtml(data.error || "Lỗi tải dữ liệu")}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" class="py-8 text-center text-muted-foreground">${escapeHtml(data.error || "Lỗi tải dữ liệu")}</td></tr>`;
       return;
     }
 
@@ -260,38 +457,38 @@ async function loadAnalytics() {
       : "Trung bình theo khung thời gian";
 
     if (!data.has_data) {
-      tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Chưa có dữ liệu trong khoảng thời gian đã chọn.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="py-8 text-center text-muted-foreground">Chưa có dữ liệu trong khoảng thời gian đã chọn.</td></tr>';
     } else {
       const rows = (data.sensors_order || []).map((code) => {
         const st = data.summary_stats[code];
         const anomCount = (data.anomalies[code] || []).length;
         return `
           <tr>
-            <td><strong style="color:${escapeHtml(st.color)}">${escapeHtml(st.display_name)}</strong></td>
-            <td>${escapeHtml(st.unit)}</td>
-            <td>${st.min.toFixed(1)}</td>
-            <td>${st.avg.toFixed(1)}</td>
-            <td>${st.p95.toFixed(1)}</td>
-            <td>${st.max.toFixed(1)}</td>
-            <td>${st.count}</td>
-            <td>${st.breach_count}</td>
-            <td>${anomCount}</td>
+            <td class="font-medium">
+              <span class="inline-flex items-center gap-2">
+                <span class="size-2 rounded-xs" style="background:${escapeHtml(st.color)}"></span>
+                <span>${escapeHtml(st.display_name)}</span>
+              </span>
+            </td>
+            <td class="tabular-mono text-muted-foreground">${escapeHtml(st.unit)}</td>
+            <td class="tabular-mono text-end">${st.min.toFixed(1)}</td>
+            <td class="tabular-mono text-end">${st.avg.toFixed(1)}</td>
+            <td class="tabular-mono text-end">${st.p95.toFixed(1)}</td>
+            <td class="tabular-mono text-end">${st.max.toFixed(1)}</td>
+            <td class="tabular-mono text-end">${st.count}</td>
+            <td class="tabular-mono text-end">${st.breach_count}</td>
+            <td class="tabular-mono text-end">${anomCount}</td>
           </tr>
         `;
       });
       tbody.innerHTML = rows.join("");
     }
 
-    if (window.Plotly) {
-      const hf = data.historical_figure;
-      const bf = data.bucket_figure;
-      const cf = data.correlation_figure;
-      if (hf) Plotly.react("hist-chart", hf.data || [], hf.layout || {}, PLOT_CONFIG);
-      if (bf) Plotly.react("bucket-chart", bf.data || [], bf.layout || {}, PLOT_CONFIG);
-      if (cf) Plotly.react("corr-chart", cf.data || [], cf.layout || {}, PLOT_CONFIG);
-    }
+    renderPlotly("hist-chart", data.historical_figure);
+    renderPlotly("bucket-chart", data.bucket_figure);
+    renderPlotly("corr-chart", data.correlation_figure);
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Lỗi kết nối: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="py-8 text-center text-muted-foreground">Lỗi kết nối: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -311,8 +508,8 @@ function formatDuration(seconds) {
 }
 
 async function loadIncidents() {
-  const status = document.getElementById("inc-status-filter").value;
-  const sensor = document.getElementById("inc-sensor-filter").value;
+  const status = getSelectValue("inc-status-filter", "all");
+  const sensor = getSelectValue("inc-sensor-filter", "");
   const params = new URLSearchParams({ status, limit: "100" });
   if (sensor) params.set("sensor", sensor);
   if (state.selectedDevice) params.set("device_id", state.selectedDevice);
@@ -325,32 +522,34 @@ async function loadIncidents() {
 
     const items = data.incidents || [];
     if (!items.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">Không có sự cố nào phù hợp bộ lọc.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-muted-foreground">Không có sự cố nào phù hợp bộ lọc.</td></tr>';
       return;
     }
 
     tbody.innerHTML = items
       .map((inc) => {
-        const sevClass = `badge-${inc.severity.toLowerCase()}`;
-        const stClass = `badge-${inc.status.toLowerCase()}`;
+        const sevTone =
+          inc.severity === "WARNING" ? "status-badge-warning" : "status-badge-danger";
+        const stTone =
+          inc.status === "RESOLVED" ? "status-badge-safe" : "status-badge-danger";
         return `
           <tr>
-            <td>${escapeHtml(inc.started_at_local)}</td>
-            <td>${escapeHtml(inc.ended_at_local || "Đang diễn ra")}</td>
-            <td>${escapeHtml(formatDuration(inc.duration_seconds))}</td>
-            <td>${escapeHtml(inc.device_uid)}</td>
-            <td>${escapeHtml(inc.sensor_code.toUpperCase())}</td>
-            <td><span class="badge ${sevClass}">${escapeHtml(inc.severity)}</span></td>
-            <td><span class="badge ${stClass}">${escapeHtml(inc.status)}</span></td>
-            <td>${inc.peak_value.toFixed(1)} ${escapeHtml(inc.unit)}</td>
+            <td class="tabular-mono text-xs">${escapeHtml(inc.started_at_local)}</td>
+            <td class="tabular-mono text-xs">${escapeHtml(inc.ended_at_local || "Đang diễn ra")}</td>
+            <td class="tabular-mono text-end">${escapeHtml(formatDuration(inc.duration_seconds))}</td>
+            <td class="tabular-mono text-xs">${escapeHtml(inc.device_uid)}</td>
+            <td class="tabular-mono text-xs font-medium">${escapeHtml(inc.sensor_code.toUpperCase())}</td>
+            <td><span class="badge ${sevTone} text-xs">${escapeHtml(inc.severity)}</span></td>
+            <td><span class="badge ${stTone} text-xs">${escapeHtml(inc.status)}</span></td>
+            <td class="tabular-mono text-end">${inc.peak_value.toFixed(1)} ${escapeHtml(inc.unit)}</td>
             <td>${escapeHtml(inc.notified_channels || "-")}</td>
-            <td>${escapeHtml(inc.message)}</td>
+            <td class="whitespace-normal">${escapeHtml(inc.message)}</td>
           </tr>
         `;
       })
       .join("");
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Lỗi tải sự cố: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="py-8 text-center text-muted-foreground">Lỗi tải sự cố: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -361,45 +560,49 @@ async function loadThresholds() {
     const data = await res.json();
     const rules = data.thresholds || [];
     box.innerHTML = rules
-      .map(
-        (r) => `
-        <div class="rule-card" style="border-top: 3px solid ${escapeHtml(r.color)}">
-          <h3>${escapeHtml(r.display_name)} (${escapeHtml(r.unit)})</h3>
-          <div class="form-row">
-            <label>Ngưỡng Cảnh báo:</label>
-            <input type="number" step="0.1" id="warn-${escapeHtml(r.sensor_code)}" value="${r.warning_threshold}">
+      .map((r) => {
+        const code = escapeHtml(r.sensor_code);
+        return `
+          <div class="card gap-4 p-5" style="border-top: 3px solid ${escapeHtml(r.color)}">
+            <h3 class="text-sm font-semibold text-card-foreground">${escapeHtml(r.display_name)} (${escapeHtml(r.unit)})</h3>
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-3">
+                <label for="warn-${code}" class="text-xs text-muted-foreground">Ngưỡng Cảnh báo:</label>
+                <input type="number" step="0.1" id="warn-${code}" class="input tabular-mono h-8 w-28 text-end text-xs" value="${r.warning_threshold}">
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <label for="danger-${code}" class="text-xs text-muted-foreground">Ngưỡng Nguy hiểm:</label>
+                <input type="number" step="0.1" id="danger-${code}" class="input tabular-mono h-8 w-28 text-end text-xs" value="${r.danger_threshold}">
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <label for="spike-${code}" class="text-xs text-muted-foreground">Tăng đột biến (≤15s):</label>
+                <input type="number" step="0.1" id="spike-${code}" class="input tabular-mono h-8 w-28 text-end text-xs" value="${r.spike_delta_threshold}">
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <label for="cool-${code}" class="text-xs text-muted-foreground">Cooldown gửi tin (s):</label>
+                <input type="number" step="1" id="cool-${code}" class="input tabular-mono h-8 w-28 text-end text-xs" value="${r.cooldown_seconds}">
+              </div>
+              <div class="flex items-center justify-between gap-3 pt-1">
+                <label for="enabled-${code}" class="text-xs text-muted-foreground">Kích hoạt cảnh báo:</label>
+                <input type="checkbox" role="switch" id="enabled-${code}" class="input" ${r.enabled ? "checked" : ""}>
+              </div>
+            </div>
+            <button type="button" id="save-btn-${code}" class="btn mt-auto w-full" data-variant="primary" data-size="sm" onclick="saveThreshold('${code}')">
+              Lưu cấu hình ${escapeHtml(r.sensor_code.toUpperCase())}
+            </button>
           </div>
-          <div class="form-row">
-            <label>Ngưỡng Nguy hiểm:</label>
-            <input type="number" step="0.1" id="danger-${escapeHtml(r.sensor_code)}" value="${r.danger_threshold}">
-          </div>
-          <div class="form-row">
-            <label>Tăng đột biến (≤15s):</label>
-            <input type="number" step="0.1" id="spike-${escapeHtml(r.sensor_code)}" value="${r.spike_delta_threshold}">
-          </div>
-          <div class="form-row">
-            <label>Cooldown gửi tin (s):</label>
-            <input type="number" step="1" id="cool-${escapeHtml(r.sensor_code)}" value="${r.cooldown_seconds}">
-          </div>
-          <div class="form-row">
-            <label>Kích hoạt cảnh báo:</label>
-            <input type="checkbox" id="enabled-${escapeHtml(r.sensor_code)}" ${r.enabled ? "checked" : ""}>
-          </div>
-          <button class="btn btn-primary" style="width:100%;margin-top:6px" onclick="saveThreshold('${escapeHtml(r.sensor_code)}')">
-            Lưu cấu hình ${escapeHtml(r.sensor_code.toUpperCase())}
-          </button>
-        </div>
-      `
-      )
+        `;
+      })
       .join("");
   } catch (err) {
-    box.innerHTML = `<div class="muted-text">Lỗi tải ngưỡng: ${escapeHtml(err.message)}</div>`;
+    box.innerHTML = `<div class="text-sm text-muted-foreground">Lỗi tải ngưỡng: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 async function saveThreshold(code) {
   const msgEl = document.getElementById("threshold-feedback");
-  msgEl.className = "feedback-msg";
+  const btn = document.getElementById(`save-btn-${code}`);
+  msgEl.className = "feedback-msg mt-4";
   const payload = {
     warning_threshold: Number(document.getElementById(`warn-${code}`).value),
     danger_threshold: Number(document.getElementById(`danger-${code}`).value),
@@ -407,6 +610,11 @@ async function saveThreshold(code) {
     cooldown_seconds: Number(document.getElementById(`cool-${code}`).value),
     enabled: document.getElementById(`enabled-${code}`).checked,
   };
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang lưu...";
+  }
 
   try {
     const res = await fetch(`/api/v1/thresholds/${encodeURIComponent(code)}`, {
@@ -416,14 +624,23 @@ async function saveThreshold(code) {
     });
     const data = await res.json();
     if (!res.ok) {
-      msgEl.className = "feedback-msg err";
+      msgEl.className = "feedback-msg err mt-4";
       msgEl.textContent = `Lỗi lưu ${code.toUpperCase()}: ${data.error}`;
+      showToast("error", `Lỗi lưu ${code.toUpperCase()}`, data.error);
       return;
     }
-    msgEl.textContent = `✓ Đã lưu ngưỡng cho cảm biến ${code.toUpperCase()}.`;
+    const okMsg = `Đã lưu ngưỡng cho cảm biến ${code.toUpperCase()}.`;
+    msgEl.textContent = okMsg;
+    showToast("success", "Cập nhật thành công", okMsg);
   } catch (err) {
-    msgEl.className = "feedback-msg err";
+    msgEl.className = "feedback-msg err mt-4";
     msgEl.textContent = `Lỗi kết nối: ${err.message}`;
+    showToast("error", "Lỗi kết nối", err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = `Lưu cấu hình ${code.toUpperCase()}`;
+    }
   }
 }
 
@@ -436,10 +653,10 @@ async function refreshNotifierStatus() {
     box.innerHTML = Object.entries(notifiers)
       .map(
         ([name, ok]) => `
-        <div class="notifier-card">
-          <h3>${escapeHtml(name.toUpperCase())}</h3>
-          <span class="pill ${ok ? "pill-online" : "pill-muted"}">
-            ${ok ? "✓ Đã cấu hình trong .env" : "○ Chưa cấu hình"}
+        <div class="card flex-row items-center justify-between gap-3 p-4">
+          <h3 class="text-sm font-semibold text-card-foreground">${escapeHtml(name.toUpperCase())}</h3>
+          <span class="badge ${ok ? "status-badge-safe" : ""} text-xs" ${ok ? "" : 'data-variant="secondary"'}>
+            ${ok ? "Đã cấu hình trong .env" : "Chưa cấu hình"}
           </span>
         </div>
       `
@@ -452,30 +669,38 @@ async function refreshNotifierStatus() {
 
 async function sendTestAlert() {
   const fb = document.getElementById("test-alert-feedback");
-  fb.className = "feedback-msg";
+  const btn = document.getElementById("btn-test-alert");
+  fb.className = "feedback-msg mt-4";
   fb.textContent = "Đang gửi thông báo thử nghiệm...";
+  if (btn) btn.disabled = true;
+
   try {
     const res = await fetch("/api/v1/alerts/test", { method: "POST" });
     const data = await res.json();
     if (!data.configured_channels || !data.configured_channels.length) {
-      fb.className = "feedback-msg err";
-      fb.textContent =
-        "Chưa cấu hình Telegram Bot trong tệp .env.";
+      fb.className = "feedback-msg err mt-4";
+      fb.textContent = "Chưa cấu hình Telegram Bot trong tệp .env.";
+      showToast("warning", "Telegram Bot", "Chưa cấu hình Telegram Bot trong tệp .env.");
       return;
     }
     const summary = (data.results || [])
       .map((r) => `${r.channel}: ${r.ok ? "Thành công" : "Thất bại (" + (r.error || r.status_code) + ")"}`)
       .join(" | ");
     const allOk = (data.results || []).every((r) => r.ok);
-    fb.className = allOk ? "feedback-msg" : "feedback-msg err";
+    fb.className = allOk ? "feedback-msg mt-4" : "feedback-msg err mt-4";
     fb.textContent = summary;
+    showToast(allOk ? "success" : "error", "Cảnh báo thử nghiệm", summary);
   } catch (err) {
-    fb.className = "feedback-msg err";
+    fb.className = "feedback-msg err mt-4";
     fb.textContent = `Lỗi gửi thử nghiệm: ${err.message}`;
+    showToast("error", "Lỗi gửi thử nghiệm", err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  initTabKeyboardNav();
   pollLive();
   setInterval(() => {
     if (state.activeTab === "live") {

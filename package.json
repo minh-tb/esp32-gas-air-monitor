@@ -1,0 +1,13 @@
+{
+  "name": "esp32-gas-air-monitor-ui",
+  "private": true,
+  "scripts": {
+    "build:css": "tailwindcss -i app/web/static/css/input.css -o app/web/static/css/style.css --minify",
+    "watch:css": "tailwindcss -i app/web/static/css/input.css -o app/web/static/css/style.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "basecoat-css": "latest",
+    "tailwindcss": "^4.1.0"
+  }
+}

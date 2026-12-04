@@ -12,3 +12,5 @@ __pycache__/
 .coverage
 htmlcov/
 tempCodeRunnerFile.py
+node_modules/
+.venv/
