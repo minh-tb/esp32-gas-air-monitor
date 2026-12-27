@@ -50,6 +50,11 @@ class SensorReading(Base):
             "sensor_type_id",
             "recorded_at",
         ),
+        Index(
+            "ix_readings_device_time",
+            "device_id",
+            "recorded_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

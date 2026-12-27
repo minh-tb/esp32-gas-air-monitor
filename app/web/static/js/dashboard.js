@@ -25,6 +25,33 @@ const state = {
   lastDeviceListKey: "",
 };
 
+function getAdminApiKey() {
+  const input = document.getElementById("admin-api-key");
+  const typed = input ? input.value.trim() : "";
+  if (typed) return typed;
+  try {
+    return (sessionStorage.getItem("admin_api_key") || "").trim();
+  } catch (_e) {
+    return "";
+  }
+}
+
+function saveAdminKey() {
+  const input = document.getElementById("admin-api-key");
+  const statusEl = document.getElementById("admin-key-status");
+  const val = input ? input.value.trim() : "";
+  try {
+    if (val) {
+      sessionStorage.setItem("admin_api_key", val);
+    } else {
+      sessionStorage.removeItem("admin_api_key");
+    }
+  } catch (_e) {}
+  if (statusEl) {
+    statusEl.textContent = val ? "Đã lưu khóa quản trị trong phiên trình duyệt." : "Đã xóa khóa quản trị.";
+  }
+}
+
 function escapeHtml(text) {
   const div = document.createElement("div");
   div.innerText = text == null ? "" : String(text);
@@ -284,8 +311,18 @@ function renderKpis(data) {
     if (!item) return;
     if (!coreAlwaysShow.has(code) && item.value === null) return;
 
+    const isStale = Boolean(item.stale || item.status === "STALE");
     const statusClass =
-      item.status === "DANGER" ? "danger" : item.status === "WARNING" ? "warning" : "";
+      item.status === "DANGER"
+        ? "danger"
+        : item.status === "WARNING"
+          ? "warning"
+          : isStale
+            ? "opacity-75"
+            : "";
+    const staleTag = isStale
+      ? '<span class="badge status-badge-warning px-1.5 py-0.5 text-[10px]">Dữ liệu cũ</span>'
+      : "";
     const valText = item.value !== null ? item.value.toFixed(1) : "--";
     const voltText =
       item.voltage !== null ? `Điện áp ADC: ${item.voltage.toFixed(2)} V` : "Chưa có điện áp";
@@ -308,7 +345,10 @@ function renderKpis(data) {
     cards.push(`
       <article class="card kpi-card ${statusClass} gap-3 p-5" style="border-left-color: ${escapeHtml(item.color)}">
         <div class="flex items-start justify-between gap-3">
-          <div class="text-sm font-semibold text-card-foreground">${escapeHtml(item.display_name)}</div>
+          <div class="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-card-foreground">
+            <span>${escapeHtml(item.display_name)}</span>
+            ${staleTag}
+          </div>
           <div class="flex shrink-0 items-baseline gap-1.5">
             <span class="tabular-mono text-2xl font-semibold tracking-tight text-foreground">${escapeHtml(valText)}</span>
             <span class="tabular-mono text-xs text-muted-foreground">${escapeHtml(item.unit)}</span>
@@ -354,7 +394,7 @@ function renderHeaderStatus(data) {
   badge.textContent = verdict;
   badge.removeAttribute("data-variant");
   if (verdict === "AN TOÀN") badge.className = "badge status-badge-safe px-2.5 py-1 text-xs";
-  else if (verdict === "CẢNH BÁO") badge.className = "badge status-badge-warning px-2.5 py-1 text-xs";
+  else if (verdict === "CẢNH BÁO" || verdict === "MẤT TÍN HIỆU") badge.className = "badge status-badge-warning px-2.5 py-1 text-xs";
   else if (verdict === "NGUY HIỂM") badge.className = "badge status-badge-danger px-2.5 py-1 text-xs";
   else {
     badge.className = "badge px-2.5 py-1 text-xs";
@@ -619,7 +659,10 @@ async function saveThreshold(code) {
   try {
     const res = await fetch(`/api/v1/thresholds/${encodeURIComponent(code)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Key": getAdminApiKey(),
+      },
       body: JSON.stringify(payload),
     });
     const data = await res.json();
@@ -675,8 +718,17 @@ async function sendTestAlert() {
   if (btn) btn.disabled = true;
 
   try {
-    const res = await fetch("/api/v1/alerts/test", { method: "POST" });
+    const res = await fetch("/api/v1/alerts/test", {
+      method: "POST",
+      headers: { "X-Admin-Key": getAdminApiKey() },
+    });
     const data = await res.json();
+    if (!res.ok) {
+      fb.className = "feedback-msg err mt-4";
+      fb.textContent = data.error || `Lỗi xác thực (HTTP ${res.status})`;
+      showToast("error", "Cảnh báo thử nghiệm", fb.textContent);
+      return;
+    }
     if (!data.configured_channels || !data.configured_channels.length) {
       fb.className = "feedback-msg err mt-4";
       fb.textContent = "Chưa cấu hình Telegram Bot trong tệp .env.";
@@ -701,6 +753,13 @@ async function sendTestAlert() {
 
 window.addEventListener("DOMContentLoaded", () => {
   initTabKeyboardNav();
+  try {
+    const savedKey = (sessionStorage.getItem("admin_api_key") || "").trim();
+    const keyInput = document.getElementById("admin-api-key");
+    const keyStatus = document.getElementById("admin-key-status");
+    if (savedKey && keyInput) keyInput.value = savedKey;
+    if (savedKey && keyStatus) keyStatus.textContent = "Đã nạp khóa quản trị trong phiên trình duyệt.";
+  } catch (_e) {}
   pollLive();
   setInterval(() => {
     if (state.activeTab === "live") {

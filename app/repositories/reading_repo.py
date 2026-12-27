@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import SensorReading, SensorType
+
+
+@dataclass(frozen=True, slots=True)
+class ReadingPoint:
+    """Lightweight value+timestamp tuple avoiding full ORM hydration in analytics."""
+
+    value: float
+    recorded_at: datetime
 
 _DYNAMIC_COLOR_PALETTE = (
     "#ec407a",
@@ -88,18 +99,17 @@ class ReadingRepository:
         self,
         device_id: int,
         sensor_type_id: int,
-        before_utc: datetime,
+        before_utc: datetime | None = None,
     ) -> SensorReading | None:
-        """Return the latest reading strictly before a timestamp for spike comparison."""
+        """Get a channel's newest reading, optionally strictly before a cutoff."""
+        stmt = select(SensorReading).where(
+            SensorReading.device_id == device_id,
+            SensorReading.sensor_type_id == sensor_type_id,
+        )
+        if before_utc is not None:
+            stmt = stmt.where(SensorReading.recorded_at < before_utc)
         return self.session.scalar(
-            select(SensorReading)
-            .where(
-                SensorReading.device_id == device_id,
-                SensorReading.sensor_type_id == sensor_type_id,
-                SensorReading.recorded_at < before_utc,
-            )
-            .order_by(desc(SensorReading.recorded_at), desc(SensorReading.id))
-            .limit(1)
+            stmt.order_by(desc(SensorReading.recorded_at), desc(SensorReading.id)).limit(1)
         )
 
     def get_latest_per_sensor(
@@ -191,6 +201,117 @@ class ReadingRepository:
         if limit is not None:
             stmt = stmt.limit(limit)
         return list(self.session.scalars(stmt))
+
+    def get_sql_summary_stats(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        device_id: int | None = None,
+    ) -> dict[int, dict[str, float | int]]:
+        """Compute count, min, max, and average per sensor channel directly in SQL."""
+        stmt = (
+            select(
+                SensorReading.sensor_type_id,
+                func.count(SensorReading.id),
+                func.min(SensorReading.value),
+                func.max(SensorReading.value),
+                func.avg(SensorReading.value),
+            )
+            .where(
+                SensorReading.recorded_at >= start_utc,
+                SensorReading.recorded_at <= end_utc,
+            )
+            .group_by(SensorReading.sensor_type_id)
+        )
+        if device_id is not None:
+            stmt = stmt.where(SensorReading.device_id == device_id)
+
+        rows = self.session.execute(stmt).all()
+        return {
+            int(sensor_type_id): {
+                "count": int(cnt),
+                "min": float(min_val),
+                "max": float(max_val),
+                "avg": float(avg_val),
+            }
+            for sensor_type_id, cnt, min_val, max_val, avg_val in rows
+            if cnt
+        }
+
+    def get_range_points(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        device_id: int | None = None,
+    ) -> dict[int, list[ReadingPoint]]:
+        """Fetch sorted lightweight (value, recorded_at) series keyed by sensor_type_id."""
+        stmt = select(
+            SensorReading.sensor_type_id,
+            SensorReading.value,
+            SensorReading.recorded_at,
+        ).where(
+            SensorReading.recorded_at >= start_utc,
+            SensorReading.recorded_at <= end_utc,
+        )
+        if device_id is not None:
+            stmt = stmt.where(SensorReading.device_id == device_id)
+        stmt = stmt.order_by(SensorReading.recorded_at.asc(), SensorReading.id.asc())
+
+        grouped: dict[int, list[ReadingPoint]] = defaultdict(list)
+        for sensor_type_id, value, recorded_at in self.session.execute(stmt):
+            grouped[int(sensor_type_id)].append(ReadingPoint(float(value), recorded_at))
+        return grouped
+
+    def iter_range(
+        self,
+        start_utc: datetime,
+        end_utc: datetime,
+        device_id: int | None = None,
+        sensor_code: str | None = None,
+        batch_size: int = 2000,
+    ) -> Iterator[list[SensorReading]]:
+        """Stream ordered SensorReading batches via keyset pagination without row caps."""
+        last_ts: datetime | None = None
+        last_id: int = 0
+        normalized_sensor = sensor_code.lower() if sensor_code else None
+
+        while True:
+            stmt = (
+                select(SensorReading)
+                .options(
+                    joinedload(SensorReading.sensor_type),
+                    joinedload(SensorReading.device),
+                )
+                .where(
+                    SensorReading.recorded_at >= start_utc,
+                    SensorReading.recorded_at <= end_utc,
+                )
+            )
+            if device_id is not None:
+                stmt = stmt.where(SensorReading.device_id == device_id)
+            if normalized_sensor is not None:
+                stmt = stmt.join(SensorReading.sensor_type).where(
+                    SensorType.code == normalized_sensor
+                )
+            if last_ts is not None:
+                stmt = stmt.where(
+                    or_(
+                        SensorReading.recorded_at > last_ts,
+                        and_(SensorReading.recorded_at == last_ts, SensorReading.id > last_id),
+                    )
+                )
+            stmt = stmt.order_by(SensorReading.recorded_at.asc(), SensorReading.id.asc()).limit(
+                batch_size
+            )
+            batch = list(self.session.scalars(stmt))
+            if not batch:
+                break
+            yield batch
+            if len(batch) < batch_size:
+                break
+            last_row = batch[-1]
+            last_ts = last_row.recorded_at
+            last_id = last_row.id
 
     def count_total(self) -> int:
         """Return total number of stored readings."""

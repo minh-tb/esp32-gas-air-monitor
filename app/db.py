@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -116,8 +116,15 @@ class DatabaseManager:
         return engine
 
     def init_db(self, seed: bool = True) -> None:
-        """Create missing tables and optionally seed default sensors and alert rules."""
+        """Create missing tables/indexes and optionally seed default sensors and alert rules."""
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_readings_device_time "
+                    "ON sensor_readings (device_id, recorded_at)"
+                )
+            )
         if seed:
             session = self.get_session()
             try:

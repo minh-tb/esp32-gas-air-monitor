@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Iterable, Iterator
 
 import matplotlib
 
@@ -26,11 +27,33 @@ _VERDICT_COLORS = {
 }
 
 
+_CSV_HEADERS = [
+    "thoi_gian_local",
+    "thiet_bi",
+    "ma_cam_bien",
+    "ten_cam_bien",
+    "gia_tri",
+    "don_vi",
+    "dien_ap_v",
+]
+
+
 class ReportService:
     """Generates downloadable Vietnamese PDF, PNG, and CSV analytics reports."""
 
     def __init__(self, timezone_offset_hours: int = 7) -> None:
         self.timezone_offset_hours = timezone_offset_hours
+
+    def _reading_to_csv_row(self, reading: SensorReading) -> list[str]:
+        return [
+            to_local_str(reading.recorded_at, offset_hours=self.timezone_offset_hours) or "",
+            reading.device.device_uid if reading.device else "",
+            reading.sensor_type.code if reading.sensor_type else "",
+            reading.sensor_type.display_name if reading.sensor_type else "",
+            f"{reading.value:.2f}",
+            reading.sensor_type.unit if reading.sensor_type else "",
+            f"{reading.raw_voltage:.3f}" if reading.raw_voltage is not None else "",
+        ]
 
     def _plot_time_series(self, ax, analytics_data: dict) -> None:
         if not analytics_data.get("has_data"):
@@ -410,27 +433,22 @@ class ReportService:
         """Export readings as UTF-8 BOM CSV with Vietnamese headers for Excel."""
         text_buf = io.StringIO()
         writer = csv.writer(text_buf)
-        writer.writerow(
-            [
-                "thoi_gian_local",
-                "thiet_bi",
-                "ma_cam_bien",
-                "ten_cam_bien",
-                "gia_tri",
-                "don_vi",
-                "dien_ap_v",
-            ]
-        )
+        writer.writerow(_CSV_HEADERS)
         for r in readings:
-            writer.writerow(
-                [
-                    to_local_str(r.recorded_at, offset_hours=self.timezone_offset_hours) or "",
-                    r.device.device_uid if r.device else "",
-                    r.sensor_type.code if r.sensor_type else "",
-                    r.sensor_type.display_name if r.sensor_type else "",
-                    f"{r.value:.2f}",
-                    r.sensor_type.unit if r.sensor_type else "",
-                    f"{r.raw_voltage:.3f}" if r.raw_voltage is not None else "",
-                ]
-            )
+            writer.writerow(self._reading_to_csv_row(r))
         return text_buf.getvalue().encode("utf-8-sig")
+
+    def stream_csv(self, reading_batches: Iterable[list[SensorReading]]) -> Iterator[bytes]:
+        """Yield UTF-8 BOM CSV header and rows incrementally across DB batches."""
+        header_buf = io.StringIO()
+        csv.writer(header_buf).writerow(_CSV_HEADERS)
+        yield header_buf.getvalue().encode("utf-8-sig")
+
+        for batch in reading_batches:
+            if not batch:
+                continue
+            chunk_buf = io.StringIO()
+            writer = csv.writer(chunk_buf)
+            for r in batch:
+                writer.writerow(self._reading_to_csv_row(r))
+            yield chunk_buf.getvalue().encode("utf-8")

@@ -4,13 +4,13 @@
 
 ```mermaid
 flowchart LR
-    ESP["ESP32 D1 R32<br/>MQ-2 / MQ-9 / MQ-135 (+ PM2.5)"] -->|"HTTP POST /api/v1/readings<br/>X-API-Key (1s)"| API["Flask REST API<br/>app/api/routes.py"]
+    ESP["ESP32 D1 R32<br/>MQ-2 / MQ-9 / MQ-135 (+ PM2.5)"] -->|"HTTP POST /api/v1/readings<br/>X-API-Key (1s)"| API["Flask REST API<br/>app/api/telemetry_routes.py"]
     SIM["tools/simulator.py<br/>(Live Demo Simulator)"] -->|"HTTP POST /api/v1/readings"| API
     API --> TS["TelemetryService"]
     TS --> REPO["Repositories<br/>(SQLAlchemy 2.x)"]
     REPO --> DB[("SQLite WAL<br/>(PostgreSQL-ready)")]
     TS --> AE["AlertEngine<br/>(Hysteresis + Spike)"]
-    AE -->|"Daemon Thread (Async)<br/>or Sync in Tests"| DISP["NotificationDispatcher"]
+    TS -->|"Dispatch after commit"| DISP["NotificationDispatcher"]
     DISP --> TG["TelegramNotifier"]
     WEB["Vietnamese Dark Dashboard<br/>Plotly.react + uirevision"] <-->|"GET /latest, /analytics,<br/>/incidents, /thresholds"| API
     WEB -->|"GET /reports/export"| REP["ReportService<br/>matplotlib DejaVu Sans<br/>PDF / PNG / CSV"]
@@ -32,16 +32,22 @@ sequenceDiagram
     API->>TS: ingest(payload, async_notify=True)
     TS->>DB: Upsert Device & auto-register unknown SensorType
     TS->>DB: Batch insert SensorReading rows
-    TS->>AE: evaluate(device, sensor, value, recorded_at)
+    TS->>AE: Evaluate only newer samples per device and channel
     alt Danger / Escalation / Spike
         AE->>DB: Open or update AlertIncident
-        AE-->>Thread: Spawn daemon thread (plain text args only)
-        Note over Thread: Sends Telegram HTTP POST (timeout=3s)
+        AE-->>TS: Queue notification with incident ID
     else Safe (< 90% warning x2)
         AE->>DB: Resolve OPEN incident
     end
     TS->>DB: Commit transaction
-    API-->>Node: HTTP 201 Created (immediately)
+    opt Notification allowed by cooldown or severity escalation
+        TS-->>Thread: Start delivery after commit
+        Note over Thread: Telegram POST with 3 second timeout
+    end
+    API-->>Node: HTTP 201 Created
+    opt Confirmed delivery
+        Thread->>DB: Record successful channel in a separate session
+    end
 ```
 
 ## 3. Database ER Schema

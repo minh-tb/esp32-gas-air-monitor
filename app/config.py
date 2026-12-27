@@ -46,6 +46,7 @@ class BaseConfig:
         os.getenv("DATABASE_URL", "sqlite:///data/gas_monitor.db")
     )
     INGEST_API_KEY = os.getenv("INGEST_API_KEY", "dev-esp32-secret-key")
+    ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "").strip()
 
     TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -71,5 +72,6 @@ class TestingConfig(BaseConfig):
     DATABASE_URL = "sqlite:///:memory:"
     NOTIFY_ASYNC = False
     INGEST_API_KEY = "test-api-key"
+    ADMIN_API_KEY = "test-admin-key"
     TELEGRAM_BOT_TOKEN = ""
     TELEGRAM_CHAT_ID = ""

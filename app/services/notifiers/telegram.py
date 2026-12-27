@@ -56,17 +56,24 @@ class TelegramNotifier(BaseNotifier):
 
         try:
             resp = requests.post(url, json=payload, timeout=self.timeout)
-            ok = 200 <= resp.status_code < 300
-            return DeliveryResult(
-                channel=self.channel_name,
-                ok=ok,
-                status_code=resp.status_code,
-                error=None if ok else resp.text[:300],
-            )
         except requests.RequestException as exc:
-            logger.warning("Telegram delivery failed: %s", exc)
-            return DeliveryResult(
-                channel=self.channel_name,
-                ok=False,
-                error=str(exc),
-            )
+            # Request URLs contain the bot token. Never expose them in logs or /health.
+            reason = "timed out" if isinstance(exc, requests.Timeout) else "connection failed"
+            logger.warning("Telegram delivery %s", reason)
+            return DeliveryResult(channel=self.channel_name, ok=False, error=reason)
+
+        try:
+            result = resp.json()
+        except ValueError:
+            result = None
+        confirmed = (
+            200 <= resp.status_code < 300
+            and isinstance(result, dict)
+            and result.get("ok") is True
+        )
+        return DeliveryResult(
+            channel=self.channel_name,
+            ok=confirmed,
+            status_code=resp.status_code,
+            error=None if confirmed else f"Telegram did not confirm delivery (HTTP {resp.status_code})",
+        )

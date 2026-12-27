@@ -25,8 +25,11 @@ const float R0_MQ2   = 1.06;
 const float R0_MQ9   = 1.08;
 const float R0_MQ135 = 3.81;
 
-const unsigned long PUSH_INTERVAL_MS = 1000;
-const unsigned long WIFI_RETRY_MS    = 10000;
+const unsigned long PUSH_INTERVAL_MS        = 1000;
+const unsigned long WIFI_RETRY_MS           = 10000;
+const unsigned long WIFI_STARTUP_TIMEOUT_MS = 15000;
+const float ADC_FAULT_LOW_MV                = 10.0;
+const float ADC_FAULT_HIGH_MV               = 3250.0;
 
 WebServer server(80);
 unsigned long lastPushTime      = 0;
@@ -40,7 +43,12 @@ float readSensorVoltage(int pin) {
     sumMv += analogReadMilliVolts(pin);
     delay(2);
   }
-  float volt = ((sumMv / 10.0) * DIVIDER_RATIO) / 1000.0;
+  float avgMv = sumMv / 10.0;
+  if (avgMv < ADC_FAULT_LOW_MV || avgMv > ADC_FAULT_HIGH_MV) {
+    Serial.printf("[WARN] ADC pin %d ngoai dai binh thuong (%.1f mV) - kiem tra day cam bien!\n",
+                  pin, avgMv);
+  }
+  float volt = (avgMv * DIVIDER_RATIO) / 1000.0;
   if (volt < 0.02) volt = 0.02;
   if (volt > 4.95) volt = 4.95;
   return volt;
@@ -174,10 +182,15 @@ void pushReadingToServer() {
   http.addHeader("X-API-Key", API_KEY);
 
   int httpCode = http.POST(payload);
-  if (httpCode > 0) {
+  if (httpCode >= 200 && httpCode < 300) {
     postSuccessCount++;
     Serial.printf("[HTTP %d] OK #%lu | MQ2=%.1f MQ9=%.1f MQ135=%.1f\n",
                   httpCode, postSuccessCount, ppm2, ppm9, ppm135);
+  } else if (httpCode > 0) {
+    postFailCount++;
+    String errBody = http.getString();
+    Serial.printf("[HTTP %d] FAIL #%lu | %s\n",
+                  httpCode, postFailCount, errBody.c_str());
   } else {
     postFailCount++;
     Serial.printf("[HTTP ERR] (%s) Fail #%lu\n",
@@ -198,9 +211,13 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("Dang ket noi WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
+  unsigned long wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - wifiStart) < WIFI_STARTUP_TIMEOUT_MS) {
     delay(500);
     Serial.print(".");
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("\n[WARN] WiFi startup timeout - tiep tuc chay va se tu ket noi lai.");
   }
 
   Serial.println("\n==========================================");

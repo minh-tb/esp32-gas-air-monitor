@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from app.constants import DeliveryStatus
+
 
 @dataclass(frozen=True)
 class DeliveryResult:
@@ -14,6 +16,12 @@ class DeliveryResult:
     ok: bool
     status_code: int | None = None
     error: str | None = None
+    status: DeliveryStatus | None = None
+
+    def __post_init__(self) -> None:
+        if self.status is None:
+            resolved = DeliveryStatus.SENT if self.ok else DeliveryStatus.FAILED
+            object.__setattr__(self, "status", resolved)
 
 
 class BaseNotifier(ABC):

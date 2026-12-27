@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -44,7 +45,10 @@ def _validate_number(raw: object, field_name: str) -> float:
     """Validate that raw is a finite, non-negative real number (excluding booleans)."""
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ValidationError(f"Trường '{field_name}' phải là số hợp lệ.")
-    val = float(raw)
+    try:
+        val = float(raw)
+    except OverflowError as exc:
+        raise ValidationError(f"Trường '{field_name}' vượt miền giá trị.") from exc
     if not math.isfinite(val) or val < 0.0:
         raise ValidationError(f"Trường '{field_name}' phải là số không âm hữu hạn.")
     return val
@@ -153,9 +157,10 @@ class TelemetryService:
                 self.alert_repo.ensure_default_rule(sensor_type, enabled=False)
                 auto_registered.append(sensor_type.code)
 
-            prev_reading = self.reading_repo.get_previous_reading(
-                device.id, sensor_type.id, before_utc=ts
-            )
+            prev_reading = self.reading_repo.get_previous_reading(device.id, sensor_type.id)
+            if prev_reading is not None and ts == prev_reading.recorded_at:
+                # A retry of the latest sample cannot count twice toward recovery.
+                continue
             reading_rows.append(
                 SensorReading(
                     device_id=device.id,
@@ -165,24 +170,31 @@ class TelemetryService:
                     recorded_at=ts,
                 )
             )
-            eval_queue.append((sensor_type, val, prev_reading))
+            # Keep backfilled history, but advance live state in event-time order
+            # independently for each device and sensor.
+            if prev_reading is None or ts > prev_reading.recorded_at:
+                eval_queue.append((sensor_type, val, prev_reading))
 
         self.reading_repo.add_batch(reading_rows)
 
         all_events: list[dict] = []
+        notifications: list[Callable[[], object]] = []
         for sensor_type, val, prev_reading in eval_queue:
             events = self.alert_engine.evaluate(
                 device=device,
                 sensor_type=sensor_type,
                 value=val,
                 recorded_at=ts,
-                notify=notify,
+                notifications=notifications if notify else None,
                 async_mode=async_notify,
                 prev_reading=prev_reading,
             )
             all_events.extend(events)
 
         self.reading_repo.session.commit()
+        # Workers can now look up a committed incident in their own session.
+        for dispatch in notifications:
+            dispatch()
 
         return IngestResult(
             device_uid=device.device_uid,

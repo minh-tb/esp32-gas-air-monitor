@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.constants import AlertSeverity, IncidentStatus
 from app.models import AlertIncident, AlertRule, SensorType
 from app.utils.time_utils import utc_now
 
@@ -92,8 +94,10 @@ class AlertRepository:
             .where(
                 AlertIncident.device_id == device_id,
                 AlertIncident.sensor_type_id == sensor_type_id,
-                AlertIncident.status == "OPEN",
-                AlertIncident.severity.in_(["WARNING", "DANGER"]),
+                AlertIncident.status == IncidentStatus.OPEN.value,
+                AlertIncident.severity.in_(
+                    [AlertSeverity.WARNING.value, AlertSeverity.DANGER.value]
+                ),
             )
             .order_by(desc(AlertIncident.started_at), desc(AlertIncident.id))
             .limit(1)
@@ -129,29 +133,52 @@ class AlertRepository:
         self.session.flush()
         return incident
 
+    def delivery_recorder(self, incident_id: int) -> Callable[[str], None]:
+        """Capture only the database bind and ID for a post-commit delivery."""
+        engine = self.session.get_bind()
+
+        def record(channel: str) -> None:
+            # The request-scoped session may already be closed on the worker.
+            with Session(engine) as session, session.begin():
+                incident = session.get(AlertIncident, incident_id)
+                if incident is not None:
+                    channels = set(filter(None, incident.notified_channels.split(",")))
+                    channels.add(channel)
+                    incident.notified_channels = ",".join(sorted(channels))
+
+        return record
+
     def list_incidents(
         self,
         status: str = "all",
         sensor_code: str | None = None,
         device_id: int | None = None,
+        start_utc: datetime | None = None,
+        end_utc: datetime | None = None,
         limit: int = 100,
     ) -> list[AlertIncident]:
-        """List incidents with optional status, sensor, and device filters."""
+        """List incidents with optional status, sensor, device, and time-range overlap filters."""
         stmt = select(AlertIncident).options(
             joinedload(AlertIncident.device),
             joinedload(AlertIncident.sensor_type),
         )
         normalized_status = status.strip().lower()
         if normalized_status == "open":
-            stmt = stmt.where(AlertIncident.status == "OPEN")
+            stmt = stmt.where(AlertIncident.status == IncidentStatus.OPEN.value)
         elif normalized_status == "resolved":
-            stmt = stmt.where(AlertIncident.status == "RESOLVED")
+            stmt = stmt.where(AlertIncident.status == IncidentStatus.RESOLVED.value)
 
         if device_id is not None:
             stmt = stmt.where(AlertIncident.device_id == device_id)
         if sensor_code:
             stmt = stmt.join(AlertIncident.sensor_type).where(
                 SensorType.code == sensor_code.strip().lower()
+            )
+        if end_utc is not None:
+            stmt = stmt.where(AlertIncident.started_at <= end_utc)
+        if start_utc is not None:
+            stmt = stmt.where(
+                or_(AlertIncident.ended_at.is_(None), AlertIncident.ended_at >= start_utc)
             )
 
         stmt = stmt.order_by(desc(AlertIncident.started_at), desc(AlertIncident.id)).limit(

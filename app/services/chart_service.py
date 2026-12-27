@@ -7,14 +7,9 @@ from collections import defaultdict
 
 import plotly.graph_objects as go
 
+from app.constants import sensor_sort_key
 from app.models import AlertRule, SensorReading, SensorType
 from app.utils.time_utils import to_local_str
-
-_CANONICAL_ORDER = {"mq2": 0, "mq9": 1, "mq135": 2, "pm25": 3}
-
-
-def _sensor_sort_key(code: str) -> tuple[int, str]:
-    return (_CANONICAL_ORDER.get(code, 99), code)
 
 
 def _base_dark_layout(uirevision: str, height: int = 410) -> dict:
@@ -87,7 +82,7 @@ class ChartService:
         for r in window_readings:
             grouped[r.sensor_type.code].append(r)
 
-        active_codes = sorted(grouped.keys(), key=_sensor_sort_key)
+        active_codes = sorted(grouped.keys(), key=sensor_sort_key)
         has_right_axis = any(
             sensors_by_code.get(c) and sensors_by_code[c].axis_group == "right"
             for c in active_codes

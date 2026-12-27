@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
+from app.constants import AlertSeverity, sensor_sort_key
 from app.models import AlertIncident, AlertRule, SensorReading, SensorType
 from app.repositories import AlertRepository, DeviceRepository, ReadingRepository
+from app.repositories.reading_repo import ReadingPoint
 from app.utils.time_utils import parse_iso_utc, to_iso_utc, to_local, to_local_str, utc_now
-
-_CANONICAL_ORDER = {"mq2": 0, "mq9": 1, "mq135": 2, "pm25": 3}
 
 _RANGE_DELTAS = {
     "1h": timedelta(hours=1),
@@ -18,10 +19,6 @@ _RANGE_DELTAS = {
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
 }
-
-
-def _sensor_sort_key(code: str) -> tuple[int, str]:
-    return (_CANONICAL_ORDER.get(code, 99), code)
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -38,10 +35,10 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
 
 
 def _downsample_preserving_peaks(
-    readings: list[SensorReading],
+    readings: Sequence[ReadingPoint | SensorReading],
     anomaly_indices: set[int],
     max_points: int = 500,
-) -> list[SensorReading]:
+) -> list[ReadingPoint | SensorReading]:
     """Downsample a sorted reading list while keeping global/bucket peaks and anomalies."""
     n = len(readings)
     if n <= max_points:
@@ -122,31 +119,48 @@ class AnalyticsService:
 
     def compute_safety_verdict(
         self,
-        latest_readings: dict[str, SensorReading],
+        latest_readings: dict[str, SensorReading | ReadingPoint],
         rules_by_code: dict[str, AlertRule],
         open_incidents: list[AlertIncident],
+        is_online: bool | None = None,
+        stale_codes: set[str] | None = None,
     ) -> str:
-        """Compute overall Vietnamese safety badge from latest values and open incidents."""
+        """Compute overall Vietnamese safety badge accounting for online/stale status."""
         if not latest_readings and not open_incidents:
             return "CHƯA CÓ DỮ LIỆU"
 
         for inc in open_incidents:
-            if inc.severity in {"DANGER", "SPIKE"}:
+            if inc.severity in {AlertSeverity.DANGER, AlertSeverity.SPIKE}:
                 return "NGUY HIỂM"
 
-        for code, reading in latest_readings.items():
+        if is_online is False:
+            return "MẤT TÍN HIỆU"
+
+        fresh_readings = {
+            code: reading
+            for code, reading in latest_readings.items()
+            if not stale_codes or code not in stale_codes
+        }
+        for code, reading in fresh_readings.items():
             rule = rules_by_code.get(code)
             if rule and rule.enabled and reading.value >= rule.danger_threshold:
                 return "NGUY HIỂM"
 
         for inc in open_incidents:
-            if inc.severity == "WARNING":
+            if inc.severity == AlertSeverity.WARNING:
                 return "CẢNH BÁO"
 
-        for code, reading in latest_readings.items():
+        for code, reading in fresh_readings.items():
             rule = rules_by_code.get(code)
             if rule and rule.enabled and reading.value >= rule.warning_threshold:
                 return "CẢNH BÁO"
+
+        # Only previously reporting channels can be stale. A missing optional
+        # sensor must not prevent a healthy station from reporting normally.
+        if not fresh_readings or any(
+            code in rules_by_code and rules_by_code[code].enabled for code in stale_codes or ()
+        ):
+            return "MẤT TÍN HIỆU"
 
         return "AN TOÀN"
 
@@ -191,19 +205,28 @@ class AnalyticsService:
                 return self._empty_payload(start_utc, end_utc, range_key)
             device_id = device.id
 
-        readings = self.reading_repo.get_range(start_utc, end_utc, device_id=device_id)
+        sql_stats = self.reading_repo.get_sql_summary_stats(
+            start_utc, end_utc, device_id=device_id
+        )
+        points_by_sensor_id = self.reading_repo.get_range_points(
+            start_utc, end_utc, device_id=device_id
+        )
         rules_by_code = {r.sensor_type.code: r for r in self.alert_repo.list_rules()}
-        sensors_by_code: dict[str, SensorType] = {
-            s.code: s for s in self.reading_repo.list_sensor_types()
-        }
+        sensors_list = self.reading_repo.list_sensor_types()
+        sensors_by_code: dict[str, SensorType] = {s.code: s for s in sensors_list}
+        sensors_by_id: dict[int, SensorType] = {s.id: s for s in sensors_list}
         open_incidents = self.alert_repo.list_incidents(
-            status="open", device_id=device_id, limit=50
+            status="open",
+            device_id=device_id,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            limit=50,
         )
 
-        if not readings:
+        if not points_by_sensor_id:
             return self._empty_payload(start_utc, end_utc, range_key)
 
-        grouped: dict[str, list[SensorReading]] = defaultdict(list)
+        grouped: dict[str, list[ReadingPoint]] = {}
         minute_buckets: dict[str, dict[datetime, list[float]]] = defaultdict(
             lambda: defaultdict(list)
         )
@@ -214,33 +237,42 @@ class AnalyticsService:
             lambda: defaultdict(list)
         )
 
-        for r in readings:
-            code = r.sensor_type.code
-            sensors_by_code[code] = r.sensor_type
-            grouped[code].append(r)
+        total_readings = 0
+        for sensor_type_id, pts in points_by_sensor_id.items():
+            sensor_meta = sensors_by_id.get(sensor_type_id)
+            if sensor_meta is None:
+                continue
+            code = sensor_meta.code
+            grouped[code] = pts
+            total_readings += len(pts)
 
-            minute_key = r.recorded_at.replace(second=0, microsecond=0)
-            minute_buckets[code][minute_key].append(r.value)
+            for r in pts:
+                minute_key = r.recorded_at.replace(second=0, microsecond=0)
+                minute_buckets[code][minute_key].append(r.value)
 
-            b_dt, b_label = self._bucket_key(r.recorded_at, bucket_minutes, bucket_fmt)
-            time_buckets[(b_dt, b_label)][code].append(r.value)
+                b_dt, b_label = self._bucket_key(r.recorded_at, bucket_minutes, bucket_fmt)
+                time_buckets[(b_dt, b_label)][code].append(r.value)
 
-        active_codes = sorted(grouped.keys(), key=_sensor_sort_key)
+        active_codes = sorted(grouped.keys(), key=sensor_sort_key)
         summary_stats: dict[str, dict] = {}
         series: dict[str, dict] = {}
         anomalies: dict[str, list[dict]] = {}
-        latest_in_range: dict[str, SensorReading] = {}
+        latest_in_range: dict[str, ReadingPoint] = {}
 
         for code in active_codes:
             s_readings = grouped[code]
             latest_in_range[code] = s_readings[-1]
             meta = sensors_by_code[code]
             rule = rules_by_code.get(code)
+            s_sql = sql_stats.get(meta.id)
 
             vals = [r.value for r in s_readings]
-            count = len(vals)
+            count = int(s_sql["count"]) if s_sql else len(vals)
+            avg = float(s_sql["avg"]) if s_sql else (sum(vals) / count)
+            min_val = float(s_sql["min"]) if s_sql else min(vals)
+            max_val = float(s_sql["max"]) if s_sql else max(vals)
+
             sorted_vals = sorted(vals)
-            avg = sum(vals) / count
             variance = sum((v - avg) ** 2 for v in vals) / count
             std = math.sqrt(variance) if count >= 2 else 0.0
             p95 = _percentile(sorted_vals, 95.0)
@@ -256,8 +288,8 @@ class AnalyticsService:
                 "unit": meta.unit,
                 "axis_group": meta.axis_group,
                 "color": meta.color,
-                "min": round(sorted_vals[0], 2),
-                "max": round(sorted_vals[-1], 2),
+                "min": round(min_val, 2),
+                "max": round(max_val, 2),
                 "avg": round(avg, 2),
                 "p95": round(p95, 2),
                 "std": round(std, 2),
@@ -354,7 +386,7 @@ class AnalyticsService:
             ),
             "start_utc": to_iso_utc(start_utc),
             "end_utc": to_iso_utc(end_utc),
-            "total_readings": len(readings),
+            "total_readings": total_readings,
             "sensors_order": active_codes,
             "safety_verdict": verdict,
             "summary_stats": summary_stats,

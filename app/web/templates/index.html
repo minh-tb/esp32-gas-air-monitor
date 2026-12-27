@@ -397,6 +397,18 @@
       <!-- TAB 4: SETTINGS & EXTERNAL ALERTS -->
       <section id="tab-settings" class="tab-panel space-y-6" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
         <div class="card">
+          <header class="px-6 pt-6 pb-3">
+            <h2 class="card-title text-base font-semibold">Xác thực quản trị (Admin API Key)</h2>
+            <p class="text-sm text-muted-foreground">Nhập ADMIN_API_KEY trong tệp .env để lưu thay đổi ngưỡng hoặc gửi cảnh báo thử nghiệm</p>
+          </header>
+          <section class="flex flex-wrap items-center gap-3 px-6 pb-6">
+            <input type="password" id="admin-api-key" class="input h-9 w-full max-w-sm text-sm" placeholder="Nhập ADMIN_API_KEY..." autocomplete="off">
+            <button type="button" class="btn" data-variant="secondary" data-size="sm" onclick="saveAdminKey()">Lưu cho phiên này</button>
+            <span id="admin-key-status" class="text-xs text-muted-foreground" role="status" aria-live="polite"></span>
+          </section>
+        </div>
+
+        <div class="card">
           <header class="px-6 pt-6 pb-4">
             <h2 class="card-title text-base font-semibold">Cấu hình ngưỡng cảnh báo theo cảm biến</h2>
             <p class="text-sm text-muted-foreground">Áp dụng ngay cho vòng đánh giá kế tiếp (bao gồm PM2.5 GP2Y1010AU0F sẵn sàng bật)</p>
